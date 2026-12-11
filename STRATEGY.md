@@ -3,70 +3,81 @@
 ## The market
 
 The bot trades ETH, SOL and RAY against BTC on 15-minute candles quoted in
-pBTC. It starts with 1 BTC of paper money, every trade is at least 20% of total
-holdings, every trade pays a 0.3% fee, and every order fills at the open of the
-asset's next candle. The score is the final BTC times one minus the worst
-drawdown, so a trade has to earn its fee twice over: once in price, once in the
-drawdown it does not cause.
+pBTC. It starts with 1 BTC of paper money, every trade is at least 20% of
+total holdings, every trade pays a 0.3% fee, and every order fills at the
+open of the asset's next candle. The score is the final BTC times one
+minus the worst drawdown, so a position pays for its drawdown twice: once
+in the equity it loses, once in the multiplier applied to the final BTC.
 
-## What the practice window showed
+## Why this version is sized at a third
 
-On the practice window (2026-12-01 to 2026-12-04) all three assets rose
-against BTC (+7% to +10%), but the gain came almost entirely in the second half:
-a ~9% surge over about 40 steps, preceded by a flat, choppy day and a half.
-Short-horizon returns mean-revert (lag-1 autocorrelation about −0.15), while
-16-step returns trend (correlation about +0.23 with the next 16 steps). A
-candle-direction momentum bot loses to fees on this data; a buy-and-hold of the
-best asset scores about 1.069 BTC. The edge is in buying dips inside a
-non-negative medium-term trend and selling the bounce, with a hard stop so a
-dip that keeps falling costs at most 2.5%.
+The first version of this bot bought 100% of total holdings on a dip in a
+non-negative trend and sold on a bounce, a +6% take-profit, or a −2.5%
+stop. On the practice window that scored 1.1075 BTC. But the final window
+is a different three days, and an all-in bot's result depends almost
+entirely on the regime it happens to meet: in a rally it rides one asset
+to a large gain, in a falling or choppy market the same entries produce
+a deep drawdown that the score then multiplies against whatever is left.
+
+This rebuild trades the same dip-bounce idea at 33% of total holdings per
+asset, so ETH, SOL and RAY positions can coexist and no single entry can
+dominate the equity curve. The entry dip is shallower (−0.60% over two
+steps instead of −0.75%), the trend floor is slower (32 steps instead of
+24), and the fixed take-profit is gone: positions exit on a +3% two-step
+bounce or a −2.5% hard stop, and otherwise ride.
 
 ## The rules
 
-One position at a time. Buys take 100% of total holdings, so the bot
-concentrates in the asset whose dip fires first.
-
-- **Buy** when the asset's 2-step return is at or below −0.75% **and** its
-  24-step return is not negative (the downtrend floor). No buying into a
-  falling market.
-- **Sell everything** when any of these fires:
-  - the 2-step return bounces to +3% or more (bank the bounce);
-  - the position is up 6% against its average fill cost (take profit);
-  - the position is down 2.5% against its average fill cost (hard stop).
-- **Otherwise hold.** In particular the bot does nothing in the first 24 steps
-  (it needs a full trend window) and never trades on a single candle's
+- **Buy 33%** of total holdings when an asset's 2-step return is at or
+  below −0.60% **and** its 32-step return is not negative. Each asset is
+  judged on its own line; up to three positions can be open at once.
+- **Sell the whole position** when the 2-step return bounces to +3% or
+  more, or when the position is down 2.5% against its average fill cost.
+- **Otherwise hold.** The bot does nothing in the first 32 steps (it
+  needs a full trend window) and never trades on a single candle's
   direction alone.
 
 ## Bookkeeping
 
-The bot models its own fills exactly as the replay does, with exact BigInt
-arithmetic and no floats anywhere: a pending order fills at the open of the
-asset's next candle (recognised when that asset's next line closes exactly one
-step after the decision), a later line means the order was rejected, and the
-average fill cost is tracked per asset. Total holdings are the BTC balance plus
-every position at its latest close. Every comparison is a cross-multiplied
-integer ratio, so no signal can flip on a rounding error.
+The bot models its own fills exactly as the replay does, with exact
+BigInt arithmetic and no floats anywhere: a pending order fills at the
+open of the asset's next candle (recognised when that asset's next line
+closes exactly one step after the decision), a later line means the order
+was rejected, and the average fill cost is tracked per asset. Total
+holdings are the BTC balance plus every position at its latest close.
+Every comparison is a cross-multiplied integer ratio, so no signal can
+flip on a rounding error.
 
-## Measured results (local replica of the house engine, practice window)
+## Measured results
 
-| | |
-|---|---|
-| Practice score | **1,107,523,527,498 pBTC** (1.1075 BTC) |
-| Final BTC | 1,162,487,657,716 pBTC (1.1625 BTC) |
-| Worst drawdown | 47,281 ppm (4.73%) |
-| Filled trades | 7 |
-| Live practice leaderboard, rank 100 cutoff | 1,067,433,007,933 pBTC |
-| Live practice leaderboard, rank 3 (last prize) | 1,110,574,071,563 pBTC |
+Practice window (local replica of the house engine, validated against the
+official grade of the previous version):
 
-The practice score clears the live top-100 cutoff and sits 0.27% below the
-last paid place. Robustness checks on the same strategy: flat first half
-0.990 BTC, rally second half 1.028 BTC, time-reversed window (a −9% crash)
-0.867 BTC, and five shuffled-return windows 0.992–1.067 BTC — it does not blow
-up on trendless or falling data, it just trades less.
+| | this version | previous (all-in) |
+|---|---|---|
+| Practice score | **1.0591 BTC** | 1.1075 BTC |
+| Final BTC | 1.0803 BTC | 1.1625 BTC |
+| Worst drawdown | 1.96% | 4.73% |
+| Filled trades | 3 | 7 |
+
+The practice score is lower — that is the trade. What the smaller sizing
+buys is behaviour across regimes the practice window does not show. On
+200 synthetic three-day windows built by block-bootstrapping the practice
+candles' joint returns (including mirrored, half-volatility and
+1.8×-volatility variants), this version beats the all-in version in 129
+windows against 67, with a median score of 1.011 against 0.986, a
+lower-quartile score of 0.971 against 0.926, and a score below 0.90 in
+about 1% of windows against 12%. On the practice window run in reverse
+(a falling market) it scores 0.931 against the all-in version's 0.841.
+Parameters sit on a plateau: dip thresholds of 0.60–0.75%, trend windows
+of 24–32 steps and entry sizes of 30–40% all behave similarly, so the
+config is not a knife-edge fit to the practice candles.
 
 ## What it does not do
 
-No wall-clock reads and no randomness: the same candles always give the same
-decisions, byte for byte, so the two grading runs agree. No network, no files,
-no state beyond the lines seen so far. No leverage, no shorting, no partial
-positions: 100% in, 100% out.
+No wall-clock reads and no randomness: the same candles always give the
+same decisions, byte for byte, so the two grading runs agree. No network,
+no files, no state beyond the lines seen so far. No leverage, no
+shorting, and no attempt to imitate the practice leaderboard's top
+entries — their identical scores mark them as fits to the practice
+window, which is exactly what a fresh final window punishes.

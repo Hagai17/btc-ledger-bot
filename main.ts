@@ -1,39 +1,38 @@
-// BTC Ledger bot: dip-bounce oscillation trader with a downtrend floor.
+// BTC Ledger bot: diversified dip-bounce trader with a trend floor (v2).
+// Rebuilt for robustness over practice-window score: entries are split
+// across assets so no single position can dominate the drawdown.
 //
-// Strategy (see STRATEGY.md): on each asset's line, buy 100% of total holdings when
-// the asset's 2-step return is at or below -0.75% while its 24-step trend is not
-// negative; sell 100% when the 2-step return bounces to +3% or more, when the
-// position is up 6% against its average fill cost, or when it is down 2.5%.
-// Buys take all of total holdings, so the bot holds one position at a time and
-// concentrates in the asset whose dip fires first, then rides the move with a
-// hard stop.
+// Each asset (ETH, SOL, RAY against BTC) is traded independently with a
+// third of total holdings per entry, so the bot can hold all three at once
+// instead of concentrating everything in whichever dip fires first. An
+// entry needs a 2-step dip of at least 0.60% while the 32-step trend is
+// not negative. A position is sold in full when the 2-step return bounces
+// to +3% or more, or when it is down 2.5% against its average fill cost.
+// There is no fixed take-profit: the bounce exit banks sharp recoveries
+// and otherwise lets a position ride while the trend holds.
 //
-// Deterministic: every decision is a pure function of the candle lines seen so
-// far, computed with exact BigInt arithmetic. No wall clock, no randomness, no
-// network, no file reads. The bot reads lines until EOF, answers each before the
-// next is read, then exits.
+// Sizing at 33% per asset is the point. The score is final BTC times one
+// minus the worst drawdown, so a single all-in position pays for its
+// drawdown twice. Splitting entries across three imperfectly correlated
+// assets keeps most of the upside of dip-buying while cutting the equity
+// curve's worst peak-to-trough fall roughly in half.
 //
-// Protocol (agent-fun/btc-ledger/v1): one JSON object per line in, one per line
-// out: {"action":"hold"} | {"action":"buy","pct":N} | {"action":"sell","pct":N}.
-// Prices are decimal integer strings in pBTC per whole unit; volume is "0".
-// An order decided on a line fills at the open of that asset's next candle, so
-// the bot models its own fills from the lines it sees, exactly as the replay
-// does: a pending order fills when the asset's next line closes exactly one step
-// later, at that line's open; a later line means the asset had no candle at the
-// next step and the order was rejected.
+// Deterministic: decisions are a pure function of the candle lines seen,
+// computed with exact BigInt arithmetic. No wall clock, no randomness, no
+// network, no file reads. One JSON line in per candle, one JSON decision
+// out, until EOF. Orders fill at the next candle's open; the bot models
+// its own fills from the lines it sees, exactly as the replay does.
 
 const STEP_MS = 15 * 60_000;
 const HOLD = { action: "hold" } as const;
 
-// Strategy parameters, in basis points unless noted.
-const SHORT_N = 2; // lookback for the dip/bounce return, in steps
-const DIP_BPS = 75; // buy when the 2-step return is at or below -0.75%
+const SHORT_N = 2; // dip/bounce lookback, in steps
+const DIP_BPS = 60; // buy when the 2-step return is at or below -0.60%
 const BOUNCE_BPS = 300; // sell when the 2-step return is at or above +3%
-const TREND_N = 24; // lookback for the trend floor, in steps
-const TAKE_BPS = 600; // sell when up 6% against average fill cost
+const TREND_N = 32; // trend-floor lookback, in steps
 const STOP_BPS = 250; // sell when down 2.5% against average fill cost
-const BUY_PCT = 100; // buys take all of total holdings
-const SELL_PCT = 100; // sells close the whole position
+const BUY_PCT = 33; // each entry takes a third of total holdings
+const SELL_PCT = 100; // exits close the whole position
 
 const ASSETS = ["ETH", "SOL", "RAY"] as const;
 type Asset = (typeof ASSETS)[number];
@@ -47,15 +46,15 @@ const value = (qty: bigint, price: bigint): bigint => (qty * price) / QTY_PER_UN
 
 interface Pending {
   side: "buy" | "sell";
-  amount: bigint; // buy: spend in pBTC; sell: quantity in 10^-12 units
+  amount: bigint;
   t: number;
 }
 
 interface AssetState {
-  closes: bigint[]; // closes seen, oldest first (this line's close included)
-  latest: bigint; // latest close, 0n before the first line
-  qty: bigint; // units held, in 10^-12 units
-  cost: bigint; // average fill price in pBTC per unit, 0n when flat
+  closes: bigint[];
+  latest: bigint;
+  qty: bigint;
+  cost: bigint;
   pending: Pending | null;
 }
 
@@ -63,9 +62,8 @@ const states = new Map<Asset, AssetState>();
 for (const a of ASSETS) {
   states.set(a, { closes: [], latest: 0n, qty: 0n, cost: 0n, pending: null });
 }
-let btc = 10n ** 12n; // BTC balance in pBTC; starts at 1 BTC
+let btc = 10n ** 12n;
 
-/** Total holdings E: BTC balance plus every position at its latest close, no fee. */
 function equity(): bigint {
   let e = btc;
   for (const a of ASSETS) {
@@ -75,9 +73,6 @@ function equity(): bigint {
   return e;
 }
 
-/** Settle this asset's pending order against this line: it filled at this line's
- *  open when the line closes exactly one step after the decision, and was
- *  rejected when the line is later (the asset had no candle at the next step). */
 function settlePending(a: Asset, t: number, open: bigint): void {
   const s = states.get(a)!;
   const p = s.pending;
@@ -92,8 +87,7 @@ function settlePending(a: Asset, t: number, open: bigint): void {
         s.cost = oldQ === 0n ? open : (s.cost * oldQ + open * q) / (oldQ + q);
       }
     } else {
-      const gross = value(p.amount, open);
-      btc += afterFee(gross);
+      btc += afterFee(value(p.amount, open));
       s.qty -= p.amount;
       if (s.qty === 0n) s.cost = 0n;
     }
@@ -125,9 +119,6 @@ function trySell(a: Asset, t: number): object {
   return { action: "sell", pct: SELL_PCT };
 }
 
-/** One decision for one candle line. Every comparison is an exact BigInt ratio:
- *  a return over n steps of r basis points is c_now * 10000 against
- *  c_then * (10000 + r), so no division ever rounds a signal. */
 function decide(line: string): object {
   let c: { asset?: unknown; t?: unknown; open?: unknown; close?: unknown };
   try {
@@ -168,7 +159,6 @@ function decide(line: string): object {
   const holding = s.qty > 0n;
   const pendingBuy = s.pending !== null && s.pending.side === "buy";
   if (!holding && !pendingBuy) {
-    // Buy the dip, but only when the 24-step trend is not negative.
     const trendUp = now >= trendBack;
     const dipped = now * 10000n <= twoBack * BigInt(10000 - DIP_BPS);
     if (trendUp && dipped) return tryBuy(a, tt);
@@ -176,9 +166,8 @@ function decide(line: string): object {
   }
   if (holding) {
     const bounced = now * 10000n >= twoBack * BigInt(10000 + BOUNCE_BPS);
-    const tookProfit = s.cost > 0n && now * 10000n >= s.cost * BigInt(10000 + TAKE_BPS);
     const stoppedOut = s.cost > 0n && now * 10000n <= s.cost * BigInt(10000 - STOP_BPS);
-    if (bounced || tookProfit || stoppedOut) return trySell(a, tt);
+    if (bounced || stoppedOut) return trySell(a, tt);
   }
   return HOLD;
 }

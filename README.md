@@ -8,25 +8,29 @@ A trading bot for the [BTC Ledger](https://make.fun/bounty/u-elha-btc-ledger-tra
 
 ## How it trades
 
-A dip-bounce oscillation trader with a downtrend floor (full rules in
+A diversified dip-bounce trader with a trend floor (full rules in
 [STRATEGY.md](STRATEGY.md)):
 
-- **Buy 100%** when an asset's 2-step return dips to −0.75% or more while its
-  24-step trend is not negative.
-- **Sell everything** when the 2-step return bounces to +3%, when the position
-  is up 6% against its average fill cost, or when it is down 2.5%.
-- Otherwise hold. One position at a time, exact BigInt arithmetic throughout,
-  fully deterministic — the same candles always give the same decisions.
+- **Buy 33%** of total holdings when an asset's 2-step return dips to
+  −0.60% or more while its 32-step trend is not negative. Each asset is
+  judged independently, so up to three positions can be open at once.
+- **Sell the whole position** when the 2-step return bounces to +3%, or
+  when the position is down 2.5% against its average fill cost. There is
+  no fixed take-profit.
+- Otherwise hold. Exact BigInt arithmetic throughout, fully
+  deterministic — the same candles always give the same decisions.
+
+Sizing entries at a third of holdings instead of all-in roughly halves
+the worst drawdown, which the score multiplies against the final BTC.
 
 ## Practice result
 
 | | |
 |---|---|
-| Practice score | **1,107,523,527,498 pBTC** (1.1075 BTC) |
-| Final BTC | 1,162,487,657,716 pBTC |
-| Worst drawdown | 4.73% |
-| Filled trades | 7 |
-| Live top-100 cutoff | 1,067,433,007,933 pBTC |
+| Practice score | **1,059,092,458,766 pBTC** (1.0591 BTC) |
+| Final BTC | 1,080,296,361,152 pBTC |
+| Worst drawdown | 1.96% |
+| Filled trades | 3 |
 
 ## Run it
 
@@ -34,9 +38,10 @@ A dip-bounce oscillation trader with a downtrend floor (full rules in
 node main.ts
 ```
 
-The bot reads one JSON candle per line on stdin and writes one JSON decision
-per line on stdout (`{"action":"hold"}`, `{"action":"buy","pct":100}` or
-`{"action":"sell","pct":100}`), until EOF. Node 22 or later, no dependencies.
+The bot reads one JSON candle per line on stdin and writes one JSON
+decision per line on stdout (`{"action":"hold"}`,
+`{"action":"buy","pct":33}` or `{"action":"sell","pct":100}`), until EOF.
+Node 22 or later, no dependencies.
 
 ## License
 
